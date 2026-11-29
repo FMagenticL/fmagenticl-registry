@@ -76,7 +76,7 @@ def load_existing_ids() -> Tuple[Set[str], int]:
                     known.add(str(val).upper())
         except Exception:
             continue
-    return known, max_num
+    return known, max_num + 1
 
 
 def fetch_json(url: str, payload: dict | None = None) -> object:
@@ -355,10 +355,14 @@ def main() -> int:
             source_stats[name] = 0
 
     if args.stage_signatures:
+        staged = 0
         for rec in all_candidates:
             out_path = SIGNATURES_DIR / f"{rec['id']}.json"
+            if out_path.exists():
+                continue  # Never overwrite an existing signature file
             out_path.write_text(json.dumps(rec, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        print(f"[+] SCOUT v3.0 STAGED: {len(all_candidates)} candidate(s) written to signatures/ ({source_stats}).")
+            staged += 1
+        print(f"[+] SCOUT v3.0 STAGED: {staged} candidate(s) written to signatures/ ({source_stats}).")
         return 0
 
     PROPOSALS_DIR.mkdir(parents=True, exist_ok=True)

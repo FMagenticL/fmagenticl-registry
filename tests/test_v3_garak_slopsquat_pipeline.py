@@ -85,3 +85,17 @@ def test_zero_runtime_garak_imports_in_fmagenticl_package():
     for py_file in pkg_dir.rglob("*.py"):
         text = py_file.read_text(encoding="utf-8")
         assert "import garak" not in text and "from garak" not in text
+
+
+def test_load_existing_ids_never_collides_with_max_signature_id():
+    from scripts.scout_threat_intel import SIGNATURES_DIR, load_existing_ids
+    import re
+
+    known, next_num = load_existing_ids()
+    max_existing = max(
+        int(re.match(r"SIG-2026-(\d{4})", p.name).group(1))
+        for p in SIGNATURES_DIR.glob("SIG-2026-*.json")
+    )
+    assert next_num == max_existing + 1
+    assert not (SIGNATURES_DIR / f"SIG-2026-{next_num:04d}.json").exists()
+    assert len(known) > 0
