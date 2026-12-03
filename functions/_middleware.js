@@ -38,6 +38,8 @@ const EXACT_ALLOWLIST = new Set([
   "/v1/bloom.bin",
   "/.well-known/mcp.json",
   "/.well-known/agent.json",
+  "/.well-known/glama.json",
+  "/glama.json",
 ]);
 
 const PREFIX_ALLOWLIST = [
