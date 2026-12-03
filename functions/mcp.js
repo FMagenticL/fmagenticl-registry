@@ -23,7 +23,10 @@ const JSON_HEADERS = {
   "Content-Type": "application/json; charset=utf-8",
 };
 
-const TOKEN_EXTRACT_RE = /(SIG-2026-\d{4}|CVE-\d{4}-\d{4,}|GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}|FLASH-\d{8}-\d{3}|FIN-\d{4}-R\d{3}|(?:sha256:)?[0-9a-fA-F]{64})/i;
+const TOKEN_EXTRACT_RE = /(SIG-\d{4}-\d{4,}|CVE-\d{4}-\d{4,}|GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}|FLASH-\d{8}-\d{3}|FIN-\d{4}-R\d{3}|(?:sha256:)?[0-9a-fA-F]{64})/i;
+const SNAPSHOT_TTL_MS = 60_000;
+let _cachedSnapshot = null;
+let _cachedSnapshotAt = 0;
 
 const TOOLS = [
   {
@@ -108,12 +111,19 @@ async function readBoundedBody(request) {
 
 async function loadSnapshot(env) {
   if (!env || !env.ASSETS || typeof env.ASSETS.fetch !== "function") return null;
+  const now = Date.now();
+  if (_cachedSnapshot && (now - _cachedSnapshotAt) < SNAPSHOT_TTL_MS) {
+    return _cachedSnapshot;
+  }
   try {
     const res = await env.ASSETS.fetch(new Request("https://fmagenticl-registry.pages.dev/v1/snapshot.json"));
-    if (res.status !== 200) return null;
-    return await res.json();
+    if (res.status !== 200) return _cachedSnapshot;
+    const parsed = await res.json();
+    _cachedSnapshot = parsed;
+    _cachedSnapshotAt = now;
+    return parsed;
   } catch {
-    return null;
+    return _cachedSnapshot;
   }
 }
 
@@ -184,8 +194,11 @@ export async function onRequestPost(context) {
   } catch {
     return jsonRpcError(null, -32700, "Parse error", 400);
   }
+  if (!rpc || typeof rpc !== "object" || Array.isArray(rpc)) {
+    return jsonRpcError(null, -32600, "Invalid Request", 400);
+  }
 
-  const { id, method, params } = rpc || {};
+  const { id, method, params } = rpc;
   if (method === "initialize") {
     return jsonRpcResult(id, {
       protocolVersion: PROTOCOL_VERSION,
@@ -209,6 +222,9 @@ export async function onRequestPost(context) {
   const toolName = params?.name;
   const args = params?.arguments || {};
   const snapshot = await loadSnapshot(context.env);
+  if (!snapshot) {
+    return jsonRpcError(id, -32603, "Registry snapshot unavailable", 503);
+  }
 
   if (toolName === "fmagenticl_lookup_signature") {
     const match = lookupInSnapshot(snapshot, args.query);

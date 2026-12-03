@@ -30,8 +30,13 @@ V3_SIG_DOMAIN = b"fmagenticl:v3:sig:"
 V3_SNAPSHOT_DOMAIN = b"fmagenticl:v3:snapshot:"
 
 
+import functools
+
+_KEYRING_CACHE: Dict[str, tuple[int, Dict[str, Dict[str, Any]]]] = {}
+
+
 def load_keyring(keyring_path: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
-    """Load keyring.json mapping kid -> {public_key_b64, status, ...}."""
+    """Load keyring.json mapping kid -> {public_key_b64, status, ...} (mtime-cached)."""
     if not keyring_path:
         keyring_path = os.path.join(
             os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
@@ -41,10 +46,17 @@ def load_keyring(keyring_path: Optional[str] = None) -> Dict[str, Dict[str, Any]
     if not os.path.isfile(keyring_path):
         return {}
     try:
-        with open(keyring_path, "r", encoding="utf-8") as f:
+        resolved = os.path.abspath(keyring_path)
+        mtime_ns = os.stat(resolved).st_mtime_ns
+        cached = _KEYRING_CACHE.get(resolved)
+        if cached and cached[0] == mtime_ns:
+            return cached[1]
+        with open(resolved, "r", encoding="utf-8") as f:
             data = json.load(f)
         keys = data.get("keys", {}) if isinstance(data, dict) else {}
-        return keys if isinstance(keys, dict) else {}
+        result = keys if isinstance(keys, dict) else {}
+        _KEYRING_CACHE[resolved] = (mtime_ns, result)
+        return result
     except Exception:
         return {}
 
@@ -87,6 +99,19 @@ def compute_payload_hash(remediation: Any) -> str:
     return hashlib.sha256(payload_bytes).hexdigest()
 
 
+@functools.lru_cache(maxsize=16)
+def _decode_ed25519_public_key(key_b64: str) -> Optional[Any]:
+    if not CRYPTOGRAPHY_AVAILABLE:
+        return None
+    try:
+        pub_bytes = base64.b64decode(key_b64)
+        if len(pub_bytes) != 32:
+            return None
+        return Ed25519PublicKey.from_public_bytes(pub_bytes)
+    except Exception:
+        return None
+
+
 def verify_signature(
     payload_bytes: bytes,
     signature_b64: str,
@@ -112,12 +137,13 @@ def verify_signature(
         return False
 
     try:
-        pub_bytes = base64.b64decode(key_str.strip())
+        pub_key = _decode_ed25519_public_key(key_str.strip())
+        if pub_key is None:
+            return False
         sig_bytes = base64.b64decode(signature_b64.strip())
-        if len(pub_bytes) != 32 or len(sig_bytes) != 64:
+        if len(sig_bytes) != 64:
             return False
 
-        pub_key = Ed25519PublicKey.from_public_bytes(pub_bytes)
         pub_key.verify(sig_bytes, payload_bytes)
         return True
     except (ValueError, InvalidSignature, Exception):

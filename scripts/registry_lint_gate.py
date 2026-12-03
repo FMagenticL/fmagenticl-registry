@@ -153,8 +153,33 @@ def validate_signature_record(record: dict, source_name: str = "<memory>") -> Li
     if not isinstance(obs, dict):
         errors.append(f"{source_name}: observable must be an object")
     else:
+        req_obs = {
+            "surface", "observable_type", "http_paths", "http_headers", "user_agents",
+            "ports", "file_paths", "config_keys", "process_or_container_indicators",
+            "cloud_api_sequence", "window_seconds", "threshold_count",
+            "affected_packages", "detection_regex",
+        }
+        missing_obs = req_obs - set(obs.keys())
+        extra_obs = set(obs.keys()) - req_obs
+        if missing_obs:
+            errors.append(f"{source_name}: observable missing fields {sorted(missing_obs)}")
+        if extra_obs:
+            errors.append(f"{source_name}: observable unexpected fields {sorted(extra_obs)}")
         if obs.get("surface") not in ALLOWED_SURFACES:
             errors.append(f"{source_name}: invalid observable.surface '{obs.get('surface')}'")
+        obs_type = str(obs.get("observable_type", ""))
+        if not (3 <= len(obs_type) <= 64):
+            errors.append(f"{source_name}: observable_type length {len(obs_type)} outside 3..64")
+        for p in (obs.get("ports") or []):
+            if not isinstance(p, int) or isinstance(p, bool) or not (1 <= p <= 65535):
+                errors.append(f"{source_name}: invalid port '{p}' (must be int 1..65535)")
+        for num_field in ("window_seconds", "threshold_count"):
+            val = obs.get(num_field)
+            if val is not None and (not isinstance(val, int) or isinstance(val, bool) or val < 1):
+                errors.append(f"{source_name}: {num_field} must be integer >= 1 or null")
+        for idx, pkg in enumerate(obs.get("affected_packages") or []):
+            if not isinstance(pkg, dict) or not {"ecosystem", "name", "affected_range"}.issubset(pkg.keys()):
+                errors.append(f"{source_name}: affected_packages[{idx}] missing ecosystem/name/affected_range")
         has_concrete = any([
             bool(obs.get("http_paths")),
             bool(obs.get("http_headers")),
@@ -172,6 +197,8 @@ def validate_signature_record(record: dict, source_name: str = "<memory>") -> Li
             errors.append(f"{source_name}: observable must define at least one concrete indicator")
         regex_str = obs.get("detection_regex")
         if regex_str:
+            if re.search(r"\([^)]*[+*][^)]*\)[+*]", regex_str):
+                errors.append(f"{source_name}: detection_regex contains nested quantifier (ReDoS risk)")
             try:
                 re.compile(regex_str)
             except re.error as exc:
@@ -181,10 +208,24 @@ def validate_signature_record(record: dict, source_name: str = "<memory>") -> Li
     if not isinstance(refs, list) or not refs:
         errors.append(f"{source_name}: references must be a non-empty list")
     else:
+        req_ref = {"source_name", "reference_id", "url", "source_type", "license_or_terms", "note"}
         for idx, ref in enumerate(refs):
+            if not isinstance(ref, dict):
+                errors.append(f"{source_name}: reference[{idx}] must be an object")
+                continue
+            missing_ref = req_ref - set(ref.keys())
+            extra_ref = set(ref.keys()) - req_ref
+            if missing_ref:
+                errors.append(f"{source_name}: reference[{idx}] missing {sorted(missing_ref)}")
+            if extra_ref:
+                errors.append(f"{source_name}: reference[{idx}] unexpected {sorted(extra_ref)}")
             ref_id = str(ref.get("reference_id", ""))
             lic = str(ref.get("license_or_terms", ""))
             url = str(ref.get("url", ""))
+            if len(str(ref.get("source_name", ""))) < 2 or len(ref_id) < 2 or len(lic) < 2:
+                errors.append(f"{source_name}: reference[{idx}] source_name/reference_id/license_or_terms too short")
+            if len(str(ref.get("note", ""))) < 5:
+                errors.append(f"{source_name}: reference[{idx}] note length < 5")
             if not url.startswith("https://"):
                 errors.append(f"{source_name}: reference[{idx}] url must start with https://")
             if ref.get("source_type") not in ALLOWED_SOURCE_TYPES:

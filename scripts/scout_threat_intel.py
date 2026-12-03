@@ -20,8 +20,12 @@ Strict Entry Eligibility Parameters (all 5 must pass before writing a candidate)
 import argparse
 import hashlib
 import json
+import os
+import random
 import re
 import sys
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
@@ -79,15 +83,51 @@ def load_existing_ids() -> Tuple[Set[str], int]:
     return known, max_num + 1
 
 
-def fetch_json(url: str, payload: dict | None = None) -> object:
+def fetch_json(
+    url: str,
+    payload: dict | None = None,
+    max_bytes: int = 5_242_880,
+    max_retries: int = 3,
+    base_delay: float = 1.0,
+) -> object:
     headers = {"User-Agent": "FMagenticL-Scout/3.0", "Accept": "application/json"}
+    gh_token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    if gh_token and "api.github.com" in url:
+        headers["Authorization"] = f"Bearer {gh_token}"
+    nvd_key = os.environ.get("NVD_API_KEY")
+    if nvd_key and "services.nvd.nist.gov" in url:
+        headers["apiKey"] = nvd_key
+
     data_bytes = None
     if payload is not None:
         data_bytes = json.dumps(payload).encode("utf-8")
         headers["Content-Type"] = "application/json"
-    req = urllib.request.Request(url, data=data_bytes, headers=headers)
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+
+    for attempt in range(max_retries + 1):
+        req = urllib.request.Request(url, data=data_bytes, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                raw = resp.read(max_bytes + 1)
+                if len(raw) > max_bytes:
+                    raise ValueError(f"Response from {url} exceeds {max_bytes} bytes")
+                return json.loads(raw.decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            is_gh_ratelimit = exc.code == 403 and exc.headers and exc.headers.get("X-RateLimit-Remaining") == "0"
+            if attempt < max_retries and (exc.code in (429, 500, 502, 503, 504) or is_gh_ratelimit):
+                retry_after = exc.headers.get("Retry-After") if exc.headers else None
+                try:
+                    delay = min(60.0, float(retry_after)) if retry_after else min(60.0, base_delay * (2 ** attempt))
+                except ValueError:
+                    delay = min(60.0, base_delay * (2 ** attempt))
+                time.sleep(delay + random.uniform(0.0, 0.5))
+                continue
+            raise
+        except (urllib.error.URLError, TimeoutError):
+            if attempt < max_retries:
+                time.sleep(min(60.0, base_delay * (2 ** attempt)) + random.uniform(0.0, 0.5))
+                continue
+            raise
+    raise RuntimeError(f"Unreachable retry exhaustion for {url}")
 
 
 def _base_record(
@@ -183,6 +223,8 @@ def scout_cisa_kev(known_ids: Set[str], next_num: int) -> Tuple[List[dict], int]
             ],
         )
         if not validate_signature_record(rec, sig_id):
+            next_num += 1
+            known_ids.add(cve)
             candidates.append(rec)
     return candidates, next_num
 
@@ -253,6 +295,8 @@ def scout_ghsa(known_ids: Set[str], next_num: int) -> Tuple[List[dict], int]:
             ],
         )
         if not validate_signature_record(rec, sig_id):
+            next_num += 1
+            known_ids.add(cve)
             candidates.append(rec)
     return candidates, next_num
 
@@ -336,16 +380,86 @@ def scout_osv_malicious(known_ids: Set[str], next_num: int, watchlist_path: Path
     return candidates, next_num
 
 
+def scout_nvd(known_ids: Set[str], next_num: int) -> Tuple[List[dict], int]:
+    """Optional gated NIST NVD API v2.0 adapter (--include-nvd) for curated AI/MCP keywords."""
+    candidates: List[dict] = []
+    pace = 0.6 if os.environ.get("NVD_API_KEY") else 6.5
+    keywords = ["model context protocol", "litellm", "open-webui"]
+    for idx, kw in enumerate(keywords):
+        if idx > 0:
+            time.sleep(pace)
+        url = f"{NVD_API_URL}?keywordSearch={urllib.parse.quote(kw)}&resultsPerPage=25"
+        data = fetch_json(url)
+        for item in (data.get("vulnerabilities") or []) if isinstance(data, dict) else []:
+            cve_obj = item.get("cve") or {}
+            cve_id = str(cve_obj.get("id", "")).upper()
+            if not re.match(r"^CVE-[0-9]{4}-[0-9]{4,}$", cve_id) or cve_id in known_ids:
+                continue
+            metrics = cve_obj.get("metrics") or {}
+            sev = "HIGH"
+            for key in ("cvssMetricV31", "cvssMetricV30", "cvssMetricV2"):
+                arr = metrics.get(key)
+                if isinstance(arr, list) and arr:
+                    base_sev = str((arr[0].get("cvssData") or {}).get("baseSeverity", arr[0].get("baseSeverity", "HIGH"))).upper()
+                    if base_sev in ("CRITICAL", "HIGH", "MEDIUM"):
+                        sev = base_sev
+                    break
+            sig_id = f"SIG-2026-{next_num:04d}"
+            rec = _base_record(
+                sig_id=sig_id,
+                threat_category="EXPLOITED_AI_INFRASTRUCTURE",
+                severity=sev,
+                title=f"AI Infrastructure Vulnerability {cve_id} ({kw})",
+                summary=f"Tracks NVD vulnerability {cve_id} associated with {kw} in AI infrastructure deployments.",
+                surface="http_gateway",
+                obs_type="nvd_cve_identifier",
+                affected_packages=[{"ecosystem": "NVD", "name": kw.replace(" ", "-"), "affected_range": "see-advisory"}],
+                mitigation_steps=[
+                    f"Review vendor remediation guidance for {cve_id} ({kw}).",
+                    "Restrict untrusted network exposure to affected AI services.",
+                ],
+                taxonomy={
+                    "advisory_ids": ["NIST-NVD"],
+                    "cve_ids": [cve_id],
+                    "ghsa_ids": [],
+                    "cwe_ids": [],
+                    "mitre_attack_ids": ["T1190"],
+                    "mitre_atlas_ids": [],
+                    "owasp_tags": ["ASI05"],
+                },
+                references=[
+                    {
+                        "source_name": "NIST NVD",
+                        "reference_id": cve_id,
+                        "url": f"https://nvd.nist.gov/vuln/detail/{cve_id}",
+                        "source_type": "government_advisory",
+                        "license_or_terms": "US-Public-Domain (17 U.S.C. 105)",
+                        "note": "Factual NVD CVE metadata extraction; original summary.",
+                    }
+                ],
+            )
+            if not validate_signature_record(rec, sig_id):
+                next_num += 1
+                known_ids.add(cve_id)
+                candidates.append(rec)
+    return candidates, next_num
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="FMagenticL v3.0 Multi-Source Threat-Intel Scout")
     parser.add_argument("--stage-signatures", action="store_true", help="Write validated candidates directly to signatures/ (for PR branch automation)")
+    parser.add_argument("--include-nvd", action="store_true", help="Also query NIST NVD API v2.0 (rate-limited)")
     args = parser.parse_args()
 
     known_ids, next_num = load_existing_ids()
     all_candidates: List[dict] = []
     source_stats: Dict[str, int] = {}
 
-    for name, fn in [("cisa_kev", scout_cisa_kev), ("ghsa", scout_ghsa), ("osv_malicious", scout_osv_malicious)]:
+    sources = [("cisa_kev", scout_cisa_kev), ("ghsa", scout_ghsa), ("osv_malicious", scout_osv_malicious)]
+    if args.include_nvd:
+        sources.append(("nvd", scout_nvd))
+
+    for name, fn in sources:
         try:
             cands, next_num = fn(known_ids, next_num)
             all_candidates.extend(cands)

@@ -71,6 +71,26 @@ class WorkspaceScanner:
             return None
         return text[: m.start()].count("\n") + 1
 
+    @staticmethod
+    def _build_symlink_finding(
+        symlink_sig: Optional[Dict[str, Any]], rel_path: str, in_root: bool
+    ) -> WorkspaceFinding:
+        sig_id = symlink_sig["id"] if symlink_sig else "SIG-2026-0030"
+        sev = symlink_sig["severity"] if symlink_sig else "HIGH"
+        title = symlink_sig["title"] if symlink_sig else "Symlink Escape at Workspace Config or Skip Path"
+        mit = symlink_sig["mitigation_steps"] if symlink_sig else ["Remove escaping or high-risk symlink."]
+        refs = symlink_sig["references"] if symlink_sig else []
+        return WorkspaceFinding(
+            signature_id=sig_id,
+            severity=sev,
+            title=title,
+            file_path=rel_path,
+            line_number=1,
+            matched_indicator=f"symlink={rel_path} in_root={in_root}",
+            mitigation_steps=list(mit),
+            references=list(refs),
+        )
+
     def scan_workspace(
         self,
         root_path: Union[str, Path],
@@ -88,6 +108,28 @@ class WorkspaceScanner:
         root_resolved = root.resolve()
         signatures = self._load_workspace_signatures()
         symlink_sig = next((s for s in signatures if s.get("id") == "SIG-2026-0030"), None)
+
+        compiled_sigs = []
+        for sig in signatures:
+            if sig.get("id") == "SIG-2026-0030":
+                continue
+            obs = sig.get("observable") or {}
+            file_pats = obs.get("file_paths") or []
+            if not file_pats:
+                continue
+            regex_str = obs.get("detection_regex")
+            compiled_pat = None
+            if regex_str:
+                try:
+                    compiled_pat = re.compile(regex_str, re.IGNORECASE)
+                except re.error:
+                    compiled_pat = None
+            config_leaves = []
+            for ck in (obs.get("config_keys") or []):
+                leaf = ck.split(".")[-1].replace("*", "").strip()
+                if leaf:
+                    config_leaves.append((ck, leaf.lower()))
+            compiled_sigs.append((sig, file_pats, compiled_pat, config_leaves))
 
         findings: List[WorkspaceFinding] = []
         scanned_files = 0
@@ -108,25 +150,9 @@ class WorkspaceScanner:
                     except OSError:
                         in_root = False
                     if not in_root or d_lower in _HIGH_RISK_SYMLINK_TARGETS or rel_dir.lower().startswith((".claude/", ".cursor/", ".vscode/")):
-                        sig_id = symlink_sig["id"] if symlink_sig else "SIG-2026-0030"
-                        sev = symlink_sig["severity"] if symlink_sig else "HIGH"
-                        title = symlink_sig["title"] if symlink_sig else "Symlink Escape at Workspace Config or Skip Path"
-                        mit = symlink_sig["mitigation_steps"] if symlink_sig else ["Remove escaping or high-risk symlink."]
-                        refs = symlink_sig["references"] if symlink_sig else []
-                        findings.append(
-                            WorkspaceFinding(
-                                signature_id=sig_id,
-                                severity=sev,
-                                title=title,
-                                file_path=rel_dir,
-                                line_number=1,
-                                matched_indicator=f"symlink={rel_dir} in_root={in_root}",
-                                mitigation_steps=list(mit),
-                                references=list(refs),
-                            )
-                        )
+                        findings.append(self._build_symlink_finding(symlink_sig, rel_dir, in_root))
                     continue
-                if d_lower in _SKIP_DIRS:
+                if d_lower in _SKIP_DIRS or rel_dir.lower() in _SKIP_DIRS:
                     continue
                 kept_dirs.append(dname)
             dirnames[:] = kept_dirs
@@ -151,23 +177,7 @@ class WorkspaceScanner:
                         or rel_lower.startswith((".claude/", ".cursor/", ".vscode/"))
                     )
                     if not in_root or is_high_risk:
-                        sig_id = symlink_sig["id"] if symlink_sig else "SIG-2026-0030"
-                        sev = symlink_sig["severity"] if symlink_sig else "HIGH"
-                        title = symlink_sig["title"] if symlink_sig else "Symlink Escape at Workspace Config or Skip Path"
-                        mit = symlink_sig["mitigation_steps"] if symlink_sig else ["Remove escaping or high-risk symlink."]
-                        refs = symlink_sig["references"] if symlink_sig else []
-                        findings.append(
-                            WorkspaceFinding(
-                                signature_id=sig_id,
-                                severity=sev,
-                                title=title,
-                                file_path=rel_posix,
-                                line_number=1,
-                                matched_indicator=f"symlink={rel_posix} in_root={in_root}",
-                                mitigation_steps=list(mit),
-                                references=list(refs),
-                            )
-                        )
+                        findings.append(self._build_symlink_finding(symlink_sig, rel_posix, in_root))
                     continue
 
                 try:
@@ -184,36 +194,26 @@ class WorkspaceScanner:
                 except OSError:
                     continue
 
-                for sig in signatures:
-                    if sig.get("id") == "SIG-2026-0030":
-                        continue
-                    obs = sig.get("observable") or {}
-                    file_pats = obs.get("file_paths") or []
-                    if file_pats and not self._match_file_path(rel_lower, name_lower, file_pats):
-                        continue
-                    if not file_pats:
+                text_lower: Optional[str] = None
+                for sig, file_pats, compiled_pat, config_leaves in compiled_sigs:
+                    if not self._match_file_path(rel_lower, name_lower, file_pats):
                         continue
 
-                    regex_str = obs.get("detection_regex")
-                    config_keys = obs.get("config_keys") or []
                     matched_line: Optional[int] = None
                     matched_ind: str = ""
 
-                    if regex_str:
-                        try:
-                            pat = re.compile(regex_str, re.IGNORECASE)
-                            m = pat.search(text)
-                            if m:
-                                matched_line = text[: m.start()].count("\n") + 1
-                                matched_ind = m.group(0)[:80]
-                        except re.error:
-                            pass
+                    if compiled_pat is not None:
+                        m = compiled_pat.search(text)
+                        if m:
+                            matched_line = text[: m.start()].count("\n") + 1
+                            matched_ind = m.group(0)[:80]
 
-                    if matched_line is None and config_keys:
-                        for ck in config_keys:
-                            leaf = ck.split(".")[-1].replace("*", "").strip()
-                            if leaf and leaf.lower() in text.lower():
-                                idx = text.lower().find(leaf.lower())
+                    if matched_line is None and config_leaves:
+                        if text_lower is None:
+                            text_lower = text.lower()
+                        for ck, leaf_lower in config_leaves:
+                            idx = text_lower.find(leaf_lower)
+                            if idx != -1:
                                 matched_line = text[:idx].count("\n") + 1
                                 matched_ind = ck
                                 break

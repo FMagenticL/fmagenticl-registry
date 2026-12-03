@@ -181,7 +181,13 @@ def build(output_dir: Path | str | None = None, sync_pkg_data: bool = True) -> N
         aliases[sig_id.lower()] = fp_hex
 
         tax = signed.get("taxonomy") or {}
-        for tok in (tax.get("cve_ids", []) + tax.get("ghsa_ids", []) + tax.get("advisory_ids", [])):
+        for tok in (
+            tax.get("cve_ids", [])
+            + tax.get("ghsa_ids", [])
+            + tax.get("advisory_ids", [])
+            + tax.get("mitre_attack_ids", [])
+            + tax.get("mitre_atlas_ids", [])
+        ):
             if tok:
                 aliases.setdefault(str(tok).strip().lower(), fp_hex)
 
@@ -311,6 +317,21 @@ def build(output_dir: Path | str | None = None, sync_pkg_data: bool = True) -> N
         "  X-Frame-Options: DENY\n"
         "  Referrer-Policy: no-referrer\n"
         "  Content-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'\n"
+        "\n"
+        "/v1/snapshot*\n"
+        "  Cache-Control: public, max-age=60, must-revalidate\n"
+        "\n"
+        "/v1/keyring.json\n"
+        "  Cache-Control: public, max-age=60, must-revalidate\n"
+        "\n"
+        "/v1/health\n"
+        "  Cache-Control: public, max-age=60, must-revalidate\n"
+        "\n"
+        "/v1/signatures/*\n"
+        "  Cache-Control: public, max-age=3600, must-revalidate\n"
+        "\n"
+        "/v1/resolve/*\n"
+        "  Cache-Control: public, max-age=3600, must-revalidate\n"
     )
     _write_bytes_safe(out_dir / "_headers", headers_txt.encode("utf-8"))
 

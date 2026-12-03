@@ -41,14 +41,14 @@ const EXACT_ALLOWLIST = new Set([
 ]);
 
 const PREFIX_ALLOWLIST = [
-  "/v1/signatures/",
-  "/v1/resolve/",
+  /^\/v1\/signatures\/SIG-\d{4}-\d{4,}\.json$/i,
+  /^\/v1\/resolve\/[0-9a-f]{64}\.json$/i,
 ];
 
 function isAllowed(path) {
   if (EXACT_ALLOWLIST.has(path)) return true;
-  for (const prefix of PREFIX_ALLOWLIST) {
-    if (path.startsWith(prefix)) return true;
+  for (const pat of PREFIX_ALLOWLIST) {
+    if (pat.test(path)) return true;
   }
   return false;
 }

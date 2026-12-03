@@ -184,6 +184,7 @@ class FMagenticLClient:
             "breaker_open": 0,
             "bypass": 0,
             "integrity_refusal": 0,
+            "signature_invalid": 0,
         }
 
         # auto_ping is deprecated and ignored (zero outbound pings on client init)
@@ -264,7 +265,11 @@ class FMagenticLClient:
         patch = self._query_remote(clean_hex)
         if patch is not None:
             self.circuit_breaker.record_success()
-            self.local_cache.put(clean_hex, patch)
+            try:
+                self.local_cache.put(clean_hex, patch)
+            except ValueError:
+                self._metrics["integrity_refusal"] += 1
+                return None
             return patch
         return None
 
@@ -287,7 +292,11 @@ class FMagenticLClient:
         patch = self._query_remote(clean_hex)
         if patch is not None:
             self.circuit_breaker.record_success()
-            self.local_cache.put(clean_hex, patch)
+            try:
+                self.local_cache.put(clean_hex, patch)
+            except ValueError:
+                self._metrics["integrity_refusal"] += 1
+                return None
             return patch
 
         self._metrics["bypass"] += 1
@@ -317,10 +326,29 @@ class FMagenticLClient:
         # If query is a SIG-YYYY-NNNN ID: check integrity gate, then Tier-2 edge fallback if air_gap=False
         if re.match(r"^SIG-\d{4}-\d{4,}$", q_clean, re.IGNORECASE):
             sig_upper = q_clean.upper()
-            local_rec = self.local_cache.get_by_id(sig_upper) if hasattr(self.local_cache, "get_by_id") else None
-            if local_rec is not None:
-                return local_rec
             self._assert_egress_allowed("signature lookup")
+            local_rec = self.local_cache.get_by_id(sig_upper) if hasattr(self.local_cache, "get_by_id") else None
+            if isinstance(local_rec, dict):
+                fp_hex = hashlib.sha256(sig_upper.encode("utf-8")).hexdigest()
+                snap_verified = bool(getattr(self.local_cache, "_snapshot_signature_verified", False))
+                pub_key = getattr(self.local_cache, "public_key_b64", None)
+                if "manifest" in local_rec:
+                    sig_ok = verify_patch_envelope(
+                        local_rec, expected_fingerprint=fp_hex, public_key_b64=pub_key, enforce_expiry=True
+                    )
+                    if not sig_ok and snap_verified:
+                        sig_ok = verify_patch_envelope(
+                            local_rec, expected_fingerprint=fp_hex, public_key_b64=pub_key, enforce_expiry=False
+                        )
+                        if sig_ok:
+                            local_rec["staleness_warning"] = True
+                else:
+                    sig_ok = snap_verified or verify_patch_signature(local_rec, public_key_b64=pub_key)
+                if not (self.require_signature and not sig_ok):
+                    local_rec["signature_verified"] = sig_ok
+                    local_rec["fingerprint_verified"] = verify_patch_fingerprint(local_rec, expected_fp=fp_hex)
+                    self._metrics["memory_hit"] += 1
+                    return local_rec
             if self.air_gap:
                 self._metrics["bypass"] += 1
                 return None
@@ -364,14 +392,28 @@ class FMagenticLClient:
             if not sig_ok:
                 self._metrics["signature_invalid"] += 1
                 return None
+            patch["signature_verified"] = True
+            patch["fingerprint_verified"] = verify_patch_fingerprint(patch, expected_fp=fp_hex)
+            self._metrics["edge_hit"] += 1
             self.circuit_breaker.record_success()
-            self.local_cache.put(fp_hex, patch)
+            try:
+                self.local_cache.put(fp_hex, patch)
+            except ValueError:
+                self._metrics["integrity_refusal"] += 1
+                return None
             return patch
         if self.require_signature:
             self._metrics["signature_invalid"] += 1
             return None
+        patch["signature_verified"] = False
+        patch["fingerprint_verified"] = verify_patch_fingerprint(patch, expected_fp=fp_hex)
+        self._metrics["edge_hit"] += 1
         self.circuit_breaker.record_success()
-        self.local_cache.put(fp_hex, patch)
+        try:
+            self.local_cache.put(fp_hex, patch)
+        except ValueError:
+            self._metrics["integrity_refusal"] += 1
+            return None
         return patch
 
     def list_signatures(

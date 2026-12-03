@@ -67,7 +67,7 @@ DESTRUCTIVE_COMMAND_PATTERNS = [
 ]
 
 IGNORE_DIRS = {'.git', '.pytest_cache', '__pycache__', 'venv', '.venv', 'build', '.egg-info', '.wrangler', '.agents', 'node_modules', 'scratch'}
-IGNORE_FILES = {'air_gap_scan.py', 'sanitize_scan.py', 'full_privacy_audit.py', 'probe_external_surfaces.py', 'inspect_candidates.py'}
+IGNORE_FILES = {'air_gap_scan.py', 'full_privacy_audit.py', 'probe_external_surfaces.py'}
 
 KNOWN_TEST_ALLOWLIST = [
     "EXAMPLE", "1234567890", "test@example.com", "user@example.com",

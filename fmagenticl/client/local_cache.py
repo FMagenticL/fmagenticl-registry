@@ -66,6 +66,7 @@ class LocalCache:
         self._aliases: dict = {}
         self._delta: dict = {}
         self._snapshot_seq: int = 0
+        self._max_seq: int = 0
         self._snapshot_signature_verified: bool = False
         # F2: distinguishes "no snapshot shipped" (harmless, edge-only mode) from
         # "snapshot present but failed verification" (an integrity event to report).
@@ -115,11 +116,18 @@ class LocalCache:
                 for k, v in raw_aliases.items()
             } if isinstance(raw_aliases, dict) else {}
             seq = int(data.get("snapshot_seq", 0)) if isinstance(data, dict) else 0
+            if not isinstance(sigs_by_id, dict) or not sigs_by_id:
+                sigs_by_id = {}
+                if isinstance(patches, dict):
+                    for v in patches.values():
+                        if isinstance(v, dict) and v.get("id"):
+                            sigs_by_id[str(v["id"]).strip().upper()] = v
             with self._lock:
                 self._memory = patches
-                self._signatures_by_id = sigs_by_id if isinstance(sigs_by_id, dict) else {}
+                self._signatures_by_id = {str(k).strip().upper(): v for k, v in sigs_by_id.items()}
                 self._aliases = clean_aliases
                 self._snapshot_seq = seq
+                self._max_seq = max(self._max_seq, seq)
                 self._snapshot_signature_verified = snap_sig_ok
         except (OSError, ValueError, TypeError):
             pass
@@ -132,10 +140,23 @@ class LocalCache:
                 data = json.load(f)
             with self._lock:
                 self._delta = data if isinstance(data, dict) else {}
+                for v in self._delta.values():
+                    if isinstance(v, dict):
+                        sid = v.get("id") or (v.get("manifest") or {}).get("target_id")
+                        if sid:
+                            self._signatures_by_id[str(sid).strip().upper()] = v
+                        m = v.get("manifest")
+                        if isinstance(m, dict) and m.get("snapshot_seq"):
+                            try:
+                                self._max_seq = max(self._max_seq, int(m["snapshot_seq"]))
+                            except (TypeError, ValueError):
+                                pass
         except (OSError, ValueError):
             pass
 
     def _save_delta(self) -> None:
+        with self._lock:
+            data_copy = copy.deepcopy(self._delta)
         os.makedirs(os.path.dirname(self.delta_path), exist_ok=True)
         for attempt in range(3):
             try:
@@ -144,17 +165,11 @@ class LocalCache:
                     suffix=".tmp",
                 )
                 with os.fdopen(fd, "w", encoding="utf-8") as f:
-                    json.dump(self._delta, f)
+                    json.dump(data_copy, f)
                 os.replace(tmp_path, self.delta_path)
                 return
             except OSError:
                 time.sleep(0.05 * (2 ** attempt))
-        # Final attempt without atomicity; accept the risk rather than lose data.
-        try:
-            with open(self.delta_path, "w", encoding="utf-8") as f:
-                json.dump(self._delta, f)
-        except OSError:
-            pass
 
     def resolve_alias(self, fp_hex: str) -> str:
         clean_hex = fp_hex.replace("sha256:", "").strip().lower()
@@ -182,14 +197,35 @@ class LocalCache:
         patch, _, _ = self.get_with_source(fp_hex)
         return patch
 
+    def get_by_id(self, sig_id: str) -> Optional[dict]:
+        """O(1) lookup by signature ID (e.g. SIG-2026-0001)."""
+        if not sig_id or not isinstance(sig_id, str):
+            return None
+        key = sig_id.strip().upper()
+        with self._lock:
+            rec = self._signatures_by_id.get(key)
+            return copy.deepcopy(rec) if rec is not None else None
+
     def put(self, fp_hex: str, patch: dict) -> None:
         clean_hex = fp_hex.replace("sha256:", "").strip().lower()
+        remote_seq = 0
         if isinstance(patch, dict) and isinstance(patch.get("manifest"), dict):
-            remote_seq = int(patch["manifest"].get("snapshot_seq", 0) or 0)
-            if remote_seq and self._snapshot_seq and remote_seq < self._snapshot_seq:
-                raise ValueError(f"Rollback rejected: snapshot_seq {remote_seq} < {self._snapshot_seq}")
+            try:
+                remote_seq = int(patch["manifest"].get("snapshot_seq", 0) or 0)
+            except (TypeError, ValueError):
+                remote_seq = 0
+            floor_seq = max(self._snapshot_seq, self._max_seq)
+            if remote_seq > 0 and floor_seq > 0 and remote_seq < floor_seq:
+                raise ValueError(f"Rollback rejected: snapshot_seq {remote_seq} < {floor_seq}")
         with self._lock:
-            self._delta[clean_hex] = copy.deepcopy(patch)
+            copied = copy.deepcopy(patch)
+            self._delta[clean_hex] = copied
+            if isinstance(copied, dict):
+                sid = copied.get("id") or (copied.get("manifest") or {}).get("target_id")
+                if sid:
+                    self._signatures_by_id[str(sid).strip().upper()] = copied
+            if remote_seq > self._max_seq:
+                self._max_seq = remote_seq
         self._save_delta()
 
     def list_all(self) -> list:
