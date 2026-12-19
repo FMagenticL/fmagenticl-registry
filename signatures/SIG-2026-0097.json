@@ -1,0 +1,65 @@
+{
+  "schema_version": "3.0",
+  "id": "SIG-2026-0097",
+  "fingerprint": "sha256:67862b82063955915458a027f4068398dd8ca59bda4658f74d51545d279ee2f6",
+  "confidence_tier": "CONFIRMED_SIGNATURE",
+  "threat_category": "EXPLOITED_AI_INFRASTRUCTURE",
+  "severity": "HIGH",
+  "title": "AI Stack Advisory GHSA-v267-gpq6-pvhv (vllm)",
+  "summary": "Tracks reviewed GitHub Security Advisory GHSA-v267-gpq6-pvhv affecting vllm within the AI and agentic ecosystem.",
+  "observable": {
+    "surface": "workspace_config",
+    "observable_type": "ghsa_package_advisory",
+    "http_paths": [],
+    "http_headers": [],
+    "user_agents": [],
+    "ports": [],
+    "file_paths": [],
+    "config_keys": [],
+    "process_or_container_indicators": [],
+    "cloud_api_sequence": [],
+    "window_seconds": null,
+    "threshold_count": null,
+    "affected_packages": [
+      {
+        "ecosystem": "pip",
+        "name": "vllm",
+        "affected_range": "< 0.25.0"
+      }
+    ],
+    "detection_regex": null
+  },
+  "mitigation_steps": [
+    "Upgrade vllm to a patched version per GHSA-v267-gpq6-pvhv.",
+    "Audit dependency lockfiles for affected version ranges."
+  ],
+  "taxonomy": {
+    "advisory_ids": [
+      "GHSA-v267-gpq6-pvhv"
+    ],
+    "cve_ids": [
+      "CVE-2026-59719"
+    ],
+    "ghsa_ids": [
+      "GHSA-v267-gpq6-pvhv"
+    ],
+    "cwe_ids": [],
+    "mitre_attack_ids": [
+      "T1190"
+    ],
+    "mitre_atlas_ids": [],
+    "owasp_tags": [
+      "ASI04"
+    ]
+  },
+  "references": [
+    {
+      "source_name": "GitHub Advisory Database",
+      "reference_id": "GHSA-v267-gpq6-pvhv",
+      "url": "https://github.com/advisories/GHSA-v267-gpq6-pvhv",
+      "source_type": "open_advisory",
+      "license_or_terms": "CC-BY-4.0",
+      "note": "Reviewed GHSA advisory metadata extraction; original summary."
+    }
+  ]
+}

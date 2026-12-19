@@ -1,0 +1,65 @@
+{
+  "schema_version": "3.0",
+  "id": "SIG-2026-0099",
+  "fingerprint": "sha256:8be19f651e657aef746b989c022e7e7f6051d8a18d2e205d8b600620f75aade0",
+  "confidence_tier": "CONFIRMED_SIGNATURE",
+  "threat_category": "EXPLOITED_AI_INFRASTRUCTURE",
+  "severity": "MEDIUM",
+  "title": "AI Stack Advisory GHSA-984c-w4rc-mv87 (vllm)",
+  "summary": "Tracks reviewed GitHub Security Advisory GHSA-984c-w4rc-mv87 affecting vllm within the AI and agentic ecosystem.",
+  "observable": {
+    "surface": "workspace_config",
+    "observable_type": "ghsa_package_advisory",
+    "http_paths": [],
+    "http_headers": [],
+    "user_agents": [],
+    "ports": [],
+    "file_paths": [],
+    "config_keys": [],
+    "process_or_container_indicators": [],
+    "cloud_api_sequence": [],
+    "window_seconds": null,
+    "threshold_count": null,
+    "affected_packages": [
+      {
+        "ecosystem": "pip",
+        "name": "vllm",
+        "affected_range": ">= 0.22.0, < 0.25.0"
+      }
+    ],
+    "detection_regex": null
+  },
+  "mitigation_steps": [
+    "Upgrade vllm to a patched version per GHSA-984c-w4rc-mv87.",
+    "Audit dependency lockfiles for affected version ranges."
+  ],
+  "taxonomy": {
+    "advisory_ids": [
+      "GHSA-984c-w4rc-mv87"
+    ],
+    "cve_ids": [
+      "CVE-2026-59718"
+    ],
+    "ghsa_ids": [
+      "GHSA-984c-w4rc-mv87"
+    ],
+    "cwe_ids": [],
+    "mitre_attack_ids": [
+      "T1190"
+    ],
+    "mitre_atlas_ids": [],
+    "owasp_tags": [
+      "ASI04"
+    ]
+  },
+  "references": [
+    {
+      "source_name": "GitHub Advisory Database",
+      "reference_id": "GHSA-984c-w4rc-mv87",
+      "url": "https://github.com/advisories/GHSA-984c-w4rc-mv87",
+      "source_type": "open_advisory",
+      "license_or_terms": "CC-BY-4.0",
+      "note": "Reviewed GHSA advisory metadata extraction; original summary."
+    }
+  ]
+}
